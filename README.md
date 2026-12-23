@@ -4,7 +4,7 @@
 
 A NixOS module that makes continuous delivery from GitHub simple.
 
-The `catch` service accepts webhooks on `services.catch.caddy.domain` from GitHub repositories specified in `services.catch.projects` and starts updating them in `flake.lock` with subsequent rebuilding of the system.
+The `catch` service accepts webhooks on `services.catch.caddy.domain` from GitHub repositories specified in `services.catch.projects` and updates them in `flake.lock` with a system rebuild.
 
 ## Running
 
@@ -19,7 +19,7 @@ sudo mkdir -p /etc/catch && sudo install -m 600 /dev/null /etc/catch/secret
 with secret:
 
 ```dotenv
-WEBHOOK_SECRET=0000000000000000000000000000000000000000000000000000000000000000
+WEBHOOK_SECRET=...
 ```
 
 Generate `WEBHOOK_SECRET` with `openssl rand -hex 32`. This key will later need to be specified in GitHub when setting up a webhook.
