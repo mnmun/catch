@@ -2,9 +2,11 @@
 
 ![](https://github.com/mnmun/images/blob/main/handle_with_care.png?raw=true)
 
-A NixOS module that makes continuous delivery from GitHub simple.
+A NixOS module that makes continuous delivery from GitHub simple:
 
-The `catch` service accepts webhooks on `services.catch.caddy.domain` from GitHub repositories specified in `services.catch.projects` and updates them in `flake.lock` with a system rebuild.
+1. Receives a webhook from the GitHub repository;
+2. Requests the GitHub API for the latest commit that passed testing in the workflow;
+3. Updates the `flake.lock` input to this commit and rebuilds the configuration.
 
 ## Running
 
@@ -52,16 +54,23 @@ services = {
   catch = {
     enable = true;
 
+    # Path to configuration local git repo
     nixosRepo = "/home/user/NixOS";
+
+    # Flake host to rebuild
     flakeHost = "host";
 
+    # Common secret with the GitHub webhook
     webhookSecretFile = "/etc/catch/secret";
 
     caddy = {
       enable = true;
+      
+      # Domain that receives webhooks
       domain = "www.example.com";
     };
 
+    # Projects that can be updated using the service
     projects = {
       link = {
         repository = "mnmun/link";
@@ -79,12 +88,14 @@ services = {
 
 5. Set up webhook in your repository settings:
 
-- Payload URL: `${services.caddy.domain}`
-- Content type: application/json
-- Secret: `$WEBHOOK_SECRET`
-- SSL verification: Enable SSL verification
-- Which events would you like to trigger this webhook: Let me select individual events (Workflow runs)
-- Active: true
+| Setting          | Value                      |
+|------------------|----------------------------|
+| Payload URL      | `${services.caddy.domain}` |
+| Content type     | application/json           |
+| Secret           | `$WEBHOOK_SECRET`          |
+| SSL verification | Enable SSL verification    |
+| Trigger events   | Workflow runs              |
+| Active           | true                       |
 
 ## License
 
