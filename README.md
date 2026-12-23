@@ -90,14 +90,14 @@ services = {
 
 5. Set up webhook in your repository settings:
 
-| Setting          | Value                      |
-|------------------|----------------------------|
-| Payload URL      | `${services.caddy.domain}` |
-| Content type     | application/json           |
-| Secret           | `$WEBHOOK_SECRET`          |
-| SSL verification | Enable SSL verification    |
-| Trigger events   | Workflow runs              |
-| Active           | true                       |
+| Setting          | Value                            |
+|------------------|----------------------------------|
+| Payload URL      | `${services.catch.caddy.domain}` |
+| Content type     | application/json                 |
+| Secret           | `$WEBHOOK_SECRET`                |
+| SSL verification | Enable SSL verification          |
+| Trigger events   | Workflow runs                    |
+| Active           | true                             |
 
 ## License
 
