@@ -1,17 +1,9 @@
 {
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-
-    keek = {
-      url = "github:mnmun/keek/main";
-      inputs = {
-        nixpkgs.follows = "nixpkgs";
-      };
-    };
-
   };
 
-  outputs = { keek, ... }: {
+  outputs = _: {
     nixosModules.default =
       {
         config,
@@ -20,8 +12,6 @@
         ...
       }:
       let
-        _keek = keek.packages.${pkgs.stdenv.hostPlatform.system}.default;
-
         cfg = config.services.catch;
 
         projectsFile = pkgs.writeText "projects.json" (
@@ -321,7 +311,7 @@
           '';
         };
 
-        updateScript = pkgs.writeShellApplication {
+        rebuildScript = pkgs.writeShellApplication {
           name = "catch-rebuild";
           runtimeInputs = [
             pkgs.coreutils
@@ -330,7 +320,6 @@
             pkgs.nix
             pkgs.nixos-rebuild
             pkgs.util-linux
-            _keek
           ];
           text = ''
             set -euo pipefail
@@ -343,13 +332,27 @@
             GIT_USER_NAME=${lib.escapeShellArg cfg.gitUserName}
             GIT_USER_EMAIL=${lib.escapeShellArg cfg.gitUserEmail}
 
-            if [[ $# -ne 0 ]]; then
-              echo "catch-rebuild: this command does not accept arguments" >&2
-              exit 1
+            usage() {
+              cat <<'EOF'
+            Usage:
+              catch-update
+              catch-update input_1 input_2 ...
+
+            With no arguments:
+              Rebuild the system using the current NixOS config and current flake.lock.
+
+            input_1 input_2 ...:
+              Update selected flake inputs, then rebuild.
+            EOF
+            }
+
+            if [[ "''${1:-}" == "-h" || "''${1:-}" == "--help" ]]; then
+              usage
+              exit 0
             fi
 
             if [[ "$(id -u)" -ne 0 ]]; then
-              exec sudo "$0"
+              exec sudo "$0" "$@"
             fi
 
             mkdir -p /run/lock
@@ -366,9 +369,24 @@
             fi
 
             update_inputs=()
-            mapfile -t update_inputs < <(keek "$NIXOS_REPO/flake.lock")
-
             updated=0
+
+            for input in "$@"; do
+              if [[ "$input" == --* ]]; then
+                echo "catch-update: unknown option '$input'" >&2
+                usage >&2
+                exit 1
+              fi
+
+              if ! jq -e --arg p "$input" '.nodes.root.inputs[$p]' flake.lock >/dev/null 2>&1; then
+                echo "catch-update: unknown root input '$input'" >&2
+                echo "catch-update: available root inputs:" >&2
+                jq -r '.nodes.root.inputs | keys[]' flake.lock >&2
+                exit 1
+              fi
+
+              update_inputs+=("$input")
+            done
 
             if [[ ''${#update_inputs[@]} -eq 0 ]]; then
               echo "catch: no inputs selected, rebuilding system without updating flake.lock..."
@@ -705,7 +723,7 @@
             443
           ];
 
-          environment.systemPackages = [ updateScript ];
+          environment.systemPackages = [ rebuildScript ];
         };
       };
   };
