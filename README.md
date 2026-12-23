@@ -8,6 +8,8 @@ A NixOS module that makes continuous delivery from GitHub and deployment simple:
 2. Requests the GitHub API for the latest commit that passed testing in the workflow;
 3. Updates the `flake.lock` input to this commit and rebuilds the configuration.
 
+Used to deploy [link](https://github.com/mnmun/link).
+
 ## Running
 
 The service can be deployed easily on NixOS.
