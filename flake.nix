@@ -1,9 +1,17 @@
 {
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+
+    keek = {
+      url = "github:mnmun/keek/main";
+      inputs = {
+        nixpkgs.follows = "nixpkgs";
+      };
+    };
+
   };
 
-  outputs = _: {
+  outputs = { keek, ... }: {
     nixosModules.default =
       {
         config,
@@ -12,6 +20,8 @@
         ...
       }:
       let
+        _keek = keek.packages.${pkgs.stdenv.hostPlatform.system}.default;
+
         cfg = config.services.catch;
 
         projectsFile = pkgs.writeText "projects.json" (
@@ -112,7 +122,6 @@
             fi
 
             mkdir -p /run/lock "$PENDING_DIR" "$PROCESSING_DIR"
-
             exec 9>"$LOCK_FILE"
             echo "catch: waiting for deploy lock..."
             flock 9
@@ -313,7 +322,7 @@
         };
 
         updateScript = pkgs.writeShellApplication {
-          name = "catch-update";
+          name = "catch-rebuild";
           runtimeInputs = [
             pkgs.coreutils
             pkgs.git
@@ -321,6 +330,7 @@
             pkgs.nix
             pkgs.nixos-rebuild
             pkgs.util-linux
+            _keek
           ];
           text = ''
             set -euo pipefail
@@ -333,31 +343,13 @@
             GIT_USER_NAME=${lib.escapeShellArg cfg.gitUserName}
             GIT_USER_EMAIL=${lib.escapeShellArg cfg.gitUserEmail}
 
-            usage() {
-              cat <<'EOF'
-            Usage:
-              catch-update
-              catch-update --all
-              catch-update <input> [input ...]
-
-            With no arguments:
-              Rebuild the system using the current NixOS config and current flake.lock.
-
-            --all:
-              Update all flake inputs, then rebuild.
-
-            <input> ...:
-              Update selected flake inputs, then rebuild.
-            EOF
-            }
-
-            if [[ "''${1:-}" == "-h" || "''${1:-}" == "--help" ]]; then
-              usage
-              exit 0
+            if [[ $# -ne 0 ]]; then
+              echo "catch-rebuild: this command does not accept arguments" >&2
+              exit 1
             fi
 
             if [[ "$(id -u)" -ne 0 ]]; then
-              exec sudo "$0" "$@"
+              exec sudo "$0"
             fi
 
             mkdir -p /run/lock
@@ -368,63 +360,44 @@
 
             cd "$NIXOS_REPO"
 
+            if [[ ! -f flake.lock ]]; then
+              echo "catch-rebuild: flake.lock not found in $NIXOS_REPO" >&2
+              exit 1
+            fi
+
             update_inputs=()
+            mapfile -t update_inputs < <(keek "$NIXOS_REPO/flake.lock")
+
             updated=0
 
-            if [[ $# -eq 0 ]]; then
-              echo "catch: rebuilding system without updating flake.lock..."
+            if [[ ''${#update_inputs[@]} -eq 0 ]]; then
+              echo "catch: no inputs selected, rebuilding system without updating flake.lock..."
             else
-              if [[ ! -f flake.lock ]]; then
-                echo "catch-update: flake.lock not found in $NIXOS_REPO" >&2
-                exit 1
-              fi
-
-              if [[ "''${1:-}" == "--all" ]]; then
-                if [[ $# -ne 1 ]]; then
-                  echo "catch-update: --all does not take input names" >&2
-                  exit 1
-                fi
-                mapfile -t update_inputs < <(jq -r '.nodes.root.inputs | keys[]' flake.lock)
-              else
-                for input in "$@"; do
-                  if [[ "$input" == --* ]]; then
-                    echo "catch-update: unknown option '$input'" >&2
-                    usage >&2
-                    exit 1
-                  fi
-                  if ! jq -e --arg p "$input" '.nodes.root.inputs[$p]' flake.lock >/dev/null 2>&1; then
-                    echo "catch-update: unknown root input '$input'" >&2
-                    echo "catch-update: available root inputs:" >&2
-                    jq -r '.nodes.root.inputs | keys[]' flake.lock >&2
-                    exit 1
-                  fi
-                  update_inputs+=("$input")
-                done
-              fi
-
-              if [[ ''${#update_inputs[@]} -eq 0 ]]; then
-                echo "catch-update: no inputs to update" >&2
-                exit 1
-              fi
-
               if ! git -c safe.directory="$NIXOS_REPO" diff --quiet -- flake.lock \
                 || ! git -c safe.directory="$NIXOS_REPO" diff --cached --quiet -- flake.lock; then
-                echo "catch-update: flake.lock is dirty; refusing to update inputs" >&2
+                echo "catch-rebuild: flake.lock is dirty; refusing to update inputs" >&2
                 exit 1
               fi
 
               lock_args=()
               for input in "''${update_inputs[@]}"; do
+                if [[ -z "$input" ]]; then
+                  continue
+                fi
                 lock_args+=(--update-input "$input")
               done
 
-              echo "catch: updating flake inputs: ''${update_inputs[*]}"
-              if ! nix flake lock "''${lock_args[@]}"; then
-                echo "catch-update: nix flake lock failed, restoring flake.lock from HEAD" >&2
-                git -c safe.directory="$NIXOS_REPO" restore --source=HEAD --staged --worktree -- flake.lock || true
-                exit 1
+              if [[ ''${#lock_args[@]} -eq 0 ]]; then
+                echo "catch: no inputs selected, rebuilding system without updating flake.lock..."
+              else
+                echo "catch: updating flake inputs: ''${update_inputs[*]}"
+                if ! nix flake update "''${update_inputs[@]}"; then
+                  echo "catch-rebuild: nix flake update failed, restoring flake.lock from HEAD" >&2
+                  git -c safe.directory="$NIXOS_REPO" restore --source=HEAD --staged --worktree -- flake.lock || true
+                  exit 1
+                fi
+                updated=1
               fi
-              updated=1
             fi
 
             if nixos-rebuild switch --flake "$NIXOS_REPO#$FLAKE_HOST"; then
@@ -433,13 +406,13 @@
                     -c user.name="$GIT_USER_NAME" \
                     -c user.email="$GIT_USER_EMAIL" \
                     add flake.lock
-                    
+
                 if ! git -c safe.directory="$NIXOS_REPO" diff --cached --quiet -- flake.lock; then
                   git -c safe.directory="$NIXOS_REPO" \
                       -c user.name="$GIT_USER_NAME" \
                       -c user.email="$GIT_USER_EMAIL" \
                       commit -m "catch: update inputs ''${update_inputs[*]}"
-                      
+
                   echo "catch: flake.lock committed"
                 else
                   echo "catch: flake.lock unchanged"
