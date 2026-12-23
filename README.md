@@ -2,7 +2,7 @@
 
 ![](https://github.com/mnmun/images/blob/main/handle_with_care.png?raw=true)
 
-A NixOS module that makes continuous delivery from GitHub simple:
+A NixOS module that makes continuous delivery from GitHub and deployment simple:
 
 1. Receives a webhook from the GitHub repository;
 2. Requests the GitHub API for the latest commit that passed testing in the workflow;
