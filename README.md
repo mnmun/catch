@@ -17,6 +17,8 @@ Current limitations:
 
 Used to deploy [link](https://github.com/mnmun/link).
 
+For more information about the module structure and design decisions, see [here](https://www.link.mnmun.space/qQKh5Hh).
+
 ## Running
 
 The service can be deployed easily on NixOS.
