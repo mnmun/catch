@@ -14,13 +14,16 @@
       let
         cfg = config.services.catch;
 
+        runtimeDir = "/run/${cfg.runtimeDirName}";
+        pendingDir = "${runtimeDir}/pending";
+        processingDir = "${runtimeDir}/processing";
+        lockFile = "${runtimeDir}/catch.lock";
+
+        namePattern = "^[A-Za-z0-9_-][A-Za-z0-9._-]*$";
+        repoPattern = "^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$";
+
         projectsFile = pkgs.writeText "projects.json" (
-          builtins.toJSON (
-            lib.mapAttrs (_: p: {
-              repository = p.repository;
-              flakeInput = p.flakeInput;
-            }) (lib.filterAttrs (_: p: p.enable) cfg.projects)
-          )
+          builtins.toJSON (lib.mapAttrs (_: p: p.repository) (lib.filterAttrs (_: p: p.enable) cfg.projects))
         );
 
         triggerScript = pkgs.writeShellApplication {
@@ -32,25 +35,19 @@
           text = ''
             set -euo pipefail
 
-            pending_dir="/run/catch/pending"
+            pending_dir=${lib.escapeShellArg pendingDir}
             projects_file=${lib.escapeShellArg "${projectsFile}"}
 
             repo="''${1:?repository.full_name required}"
-            head_repo="''${2:-$repo}"
 
-            if [[ ! "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+            if [[ ! "$repo" =~ ${repoPattern} ]]; then
               echo "catch-trigger: invalid repository name: $repo" >&2
-              exit 1
-            fi
-
-            if [[ "$head_repo" != "$repo" ]]; then
-              echo "catch-trigger: repository mismatch: repository='$repo' head_repository='$head_repo'" >&2
               exit 1
             fi
 
             project="$(jq -r --arg repo "$repo" '
               to_entries[]
-              | select(.value.repository == $repo)
+              | select(.value == $repo)
               | .key
             ' "$projects_file" | head -n 1)"
 
@@ -59,7 +56,7 @@
               exit 1
             fi
 
-            if [[ ! "$project" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            if [[ ! "$project" =~ ${namePattern} ]]; then
               echo "catch-trigger: invalid project name in config: $project" >&2
               exit 1
             fi
@@ -89,10 +86,10 @@
           text = ''
             set -euo pipefail
 
-            LOCK_FILE="/run/lock/catch.lock"
+            LOCK_FILE=${lib.escapeShellArg lockFile}
 
-            PENDING_DIR="/run/catch/pending"
-            PROCESSING_DIR="/run/catch/processing"
+            PENDING_DIR=${lib.escapeShellArg pendingDir}
+            PROCESSING_DIR=${lib.escapeShellArg processingDir}
 
             PROJECTS_FILE=${lib.escapeShellArg "${projectsFile}"}
 
@@ -111,17 +108,9 @@
               source "$GITHUB_TOKEN_FILE"
             fi
 
-            mkdir -p /run/lock "$PENDING_DIR" "$PROCESSING_DIR"
-            exec 9>"$LOCK_FILE"
-            echo "catch: waiting for deploy lock..."
-            flock 9
-            echo "catch: lock acquired"
-
-            cd "$NIXOS_REPO"
-
             resolve_sha() {
               local repo="$1"
-              local api="https://api.github.com/repos/$repo/actions/runs?branch=main&event=push&status=success&per_page=20"
+              local api="https://api.github.com/repos/$repo/actions/runs?branch=main&event=push&status=success&per_page=1"
               local -a curl_args=(
                 -fsSL
                 --connect-timeout 10
@@ -136,10 +125,8 @@
               fi
 
               curl "''${curl_args[@]}" "$api" \
-              | jq -r --arg repo "$repo" '
-                  [.workflow_runs[]?
-                    | select(.head_repository.full_name == $repo)
-                    | .head_sha][0] // empty
+              | jq -r '
+                  [.workflow_runs[]? | .head_sha][0] // empty
                 '
             }
 
@@ -150,12 +137,7 @@
 
             project_repo() {
               local project="$1"
-              jq -r --arg p "$project" '.[$p].repository' "$PROJECTS_FILE"
-            }
-
-            project_input() {
-              local project="$1"
-              jq -r --arg p "$project" '.[$p].flakeInput' "$PROJECTS_FILE"
+              jq -r --arg p "$project" '.[$p]' "$PROJECTS_FILE"
             }
 
             recover_processing() {
@@ -169,34 +151,28 @@
               done
             }
 
-            snapshot_pending() {
-              local moved=1
+            take_pending() {
               local f base
               for f in "$PENDING_DIR"/*; do
                 [[ -e "$f" ]] || continue
                 base="$(basename "$f")"
                 [[ "$base" == .* ]] && continue
                 mv -f "$f" "$PROCESSING_DIR/$base"
-                moved=0
-              done
-              return "$moved"
-            }
-
-            clear_processing() {
-              local f
-              for f in "$PROCESSING_DIR"/*; do
-                [[ -e "$f" ]] || continue
-                rm -f -- "$f"
-              done
-            }
-
-            list_processing() {
-              local f base
-              for f in "$PROCESSING_DIR"/*; do
-                [[ -e "$f" ]] || continue
-                base="$(basename "$f")"
-                [[ "$base" == .* ]] && continue
                 printf '%s\n' "$base"
+                return 0
+              done
+              return 1
+            }
+
+            clear_queue() {
+              local dir f base
+              for dir in "$PENDING_DIR" "$PROCESSING_DIR"; do
+                for f in "$dir"/*; do
+                  [[ -e "$f" ]] || continue
+                  base="$(basename "$f")"
+                  [[ "$base" == .* ]] && continue
+                  rm -f -- "$f"
+                done
               done
             }
 
@@ -205,106 +181,100 @@
                 || echo "catch: failed to restore flake.lock from HEAD" >&2
             }
 
+            mkdir -p "$PENDING_DIR" "$PROCESSING_DIR"
+            exec 9>"$LOCK_FILE"
+            echo "catch: waiting for deploy lock..."
+            flock 9
+            echo "catch: lock acquired"
+
+            cd "$NIXOS_REPO"
+
             recover_processing
 
-            while true; do
-              if ! snapshot_pending; then
-                break
-              fi
+            while project="$(take_pending)"; do
+              echo "catch: processing $project"
 
-              mapfile -t queued_projects < <(list_processing)
-
-              if [[ ''${#queued_projects[@]} -eq 0 ]]; then
-                clear_processing
+              if ! is_known_project "$project"; then
+                echo "catch: unknown project '$project', dropping marker" >&2
+                rm -f -- "$PROCESSING_DIR/$project"
                 continue
               fi
 
-              echo "catch: processing queued projects: ''${queued_projects[*]}"
+              if ! git -c safe.directory="$NIXOS_REPO" diff --quiet -- flake.lock \
+                || ! git -c safe.directory="$NIXOS_REPO" diff --cached --quiet -- flake.lock; then
+                echo "catch: flake.lock is dirty; refusing to deploy, clearing queue. current: $project" >&2
+                clear_queue
+                exit 1
+              fi
 
-              for project in "''${queued_projects[@]}"; do
-                if ! is_known_project "$project"; then
-                  echo "catch: unknown project '$project', dropping marker" >&2
-                  rm -f -- "$PROCESSING_DIR/$project"
-                  continue
-                fi
+              repo="$(project_repo "$project")"
 
-                if ! git -c safe.directory="$NIXOS_REPO" diff --quiet -- flake.lock \
-                  || ! git -c safe.directory="$NIXOS_REPO" diff --cached --quiet -- flake.lock; then
-                  echo "catch: flake.lock is dirty; refusing to deploy. current: $project; dropped markers for queued projects: $(IFS=', '; echo "''${queued_projects[*]}")" >&2
-                  clear_processing
-                  exit 1
-                fi
+              for attempt in 1 2 3; do
+                echo "catch: resolving latest successful CI commit for $project ($repo) (attempt $attempt/3)"
+                sha="$(resolve_sha "$repo" || true)"
 
-                repo="$(project_repo "$project")"
-                input="$(project_input "$project")"
+                if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+                  echo "catch: failed to resolve a successful CI commit for '$project' ($repo): $sha" >&2
 
-                for attempt in 1 2 3; do
-                  echo "catch: resolving latest successful CI commit for $project ($repo) (attempt $attempt/3)"
-                  sha="$(resolve_sha "$repo" || true)"
-
-                  if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
-                    echo "catch: failed to resolve a successful CI commit for '$project' ($repo): $sha" >&2
-
-                    if [[ "$attempt" -lt 3 ]]; then
-                      echo "catch: retrying in 20s..."
-                      sleep 20
-                      continue
-                    fi
-                    
-                    echo "catch: giving up on '$project'; dropping marker" >&2
-                    rm -f -- "$PROCESSING_DIR/$project"
-                    continue 2
-                  fi
-
-                  echo "catch: $project target commit $sha"
-                  echo "catch: updating flake.lock for $project@$sha"
-
-                  if ! nix flake lock --override-input "$input" "github:$repo/$sha"; then
-                    echo "catch: nix flake lock failed for $project@$sha; dropping marker" >&2
-                    restore_flake_lock
-                    rm -f -- "$PROCESSING_DIR/$project"
-                    continue 2
-                  fi
-
-                  if ! git -c safe.directory="$NIXOS_REPO" diff --quiet -- flake.lock; then
-                    break
-                  fi
-
-                  echo "catch: flake.lock unchanged for $project@$sha"
                   if [[ "$attempt" -lt 3 ]]; then
-                    echo "catch: possible GitHub API consistency delay; retrying in 20s..."
-                    sleep 20
+                    echo "catch: retrying in 60s..."
+                    sleep 60
                     continue
                   fi
 
-                  echo "catch: nothing to rebuild for $project; dropping marker"
+                  echo "catch: giving up on '$project'; dropping marker" >&2
                   rm -f -- "$PROCESSING_DIR/$project"
                   continue 2
-                done
+                fi
 
-                echo "catch: rebuilding system for $project@$sha..."
-                if nixos-rebuild switch --flake "$NIXOS_REPO#$FLAKE_HOST"; then
+                echo "catch: $project target commit $sha"
+                echo "catch: updating flake.lock for $project@$sha"
+
+                if ! nix flake lock --override-input "$project" "github:$repo/$sha"; then
+                  echo "catch: nix flake lock failed for $project@$sha; dropping marker" >&2
+                  restore_flake_lock
+                  rm -f -- "$PROCESSING_DIR/$project"
+                  continue 2
+                fi
+
+                if ! git -c safe.directory="$NIXOS_REPO" diff --quiet -- flake.lock; then
+                  break
+                fi
+
+                echo "catch: flake.lock unchanged for $project@$sha"
+                if [[ "$attempt" -lt 3 ]]; then
+                  echo "catch: possible GitHub API consistency delay; retrying in 60s..."
+                  sleep 60
+                  continue
+                fi
+
+                echo "catch: nothing to rebuild for $project; dropping marker"
+                rm -f -- "$PROCESSING_DIR/$project"
+                continue 2
+              done
+
+              echo "catch: rebuilding system for $project@$sha..."
+              if nixos-rebuild switch --flake "$NIXOS_REPO#$FLAKE_HOST"; then
+                git -c safe.directory="$NIXOS_REPO" \
+                    -c user.name="$GIT_USER_NAME" \
+                    -c user.email="$GIT_USER_EMAIL" \
+                    add flake.lock
+
+                if ! git -c safe.directory="$NIXOS_REPO" diff --cached --quiet -- flake.lock; then
                   git -c safe.directory="$NIXOS_REPO" \
                       -c user.name="$GIT_USER_NAME" \
                       -c user.email="$GIT_USER_EMAIL" \
-                      add flake.lock
-
-                  if ! git -c safe.directory="$NIXOS_REPO" diff --cached --quiet -- flake.lock; then
-                    git -c safe.directory="$NIXOS_REPO" \
-                        -c user.name="$GIT_USER_NAME" \
-                        -c user.email="$GIT_USER_EMAIL" \
-                        commit -m "catch: deploy $project@$sha"
-                  fi
-
-                  echo "catch: deploy complete $project@$sha; dropping marker"
-                  rm -f -- "$PROCESSING_DIR/$project"
-                else
-                  echo "catch: rebuild failed for $project@$sha; dropping marker" >&2
-                  restore_flake_lock
-                  rm -f -- "$PROCESSING_DIR/$project"
-                  continue
+                      commit -m "catch: deploy $project@$sha"
                 fi
-              done
+
+                echo "catch: deploy complete $project@$sha; dropping marker"
+                rm -f -- "$PROCESSING_DIR/$project"
+              else
+                echo "catch: rebuild failed for $project@$sha; dropping marker" >&2
+                restore_flake_lock
+                rm -f -- "$PROCESSING_DIR/$project"
+                continue
+              fi
             done
 
             echo "catch: queue is empty"
@@ -324,7 +294,7 @@
           text = ''
             set -euo pipefail
 
-            LOCK_FILE="/run/lock/catch.lock"
+            LOCK_FILE=${lib.escapeShellArg lockFile}
 
             NIXOS_REPO=${lib.escapeShellArg cfg.nixosRepo}
             FLAKE_HOST=${lib.escapeShellArg cfg.flakeHost}
@@ -335,8 +305,8 @@
             usage() {
               cat <<'EOF'
             Usage:
-              catch-update
-              catch-update input_1 input_2 ...
+              catch-rebuild
+              catch-rebuild input_1 input_2 ...
 
             With no arguments:
               Rebuild the system using the current NixOS config and current flake.lock.
@@ -355,7 +325,7 @@
               exec sudo "$0" "$@"
             fi
 
-            mkdir -p /run/lock
+            mkdir -p "$(dirname "$LOCK_FILE")"
             exec 9>"$LOCK_FILE"
             echo "catch: waiting for deploy lock..."
             flock 9
@@ -373,14 +343,14 @@
 
             for input in "$@"; do
               if [[ "$input" == --* ]]; then
-                echo "catch-update: unknown option '$input'" >&2
+                echo "catch-rebuild: unknown option '$input'" >&2
                 usage >&2
                 exit 1
               fi
 
               if ! jq -e --arg p "$input" '.nodes.root.inputs[$p]' flake.lock >/dev/null 2>&1; then
-                echo "catch-update: unknown root input '$input'" >&2
-                echo "catch-update: available root inputs:" >&2
+                echo "catch-rebuild: unknown root input '$input'" >&2
+                echo "catch-rebuild: available root inputs:" >&2
                 jq -r '.nodes.root.inputs | keys[]' flake.lock >&2
                 exit 1
               fi
@@ -460,8 +430,7 @@
             "include-command-output-in-response": false,
 
             "pass-arguments-to-command": [
-              { "source": "payload", "name": "repository.full_name" },
-              { "source": "payload", "name": "workflow_run.head_repository.full_name" }
+              { "source": "payload", "name": "repository.full_name" }
             ],
 
             "trigger-rule": {
@@ -509,16 +478,6 @@
                 {
                   "match": {
                     "type": "value",
-                    "value": "push",
-                    "parameter": {
-                      "source": "payload",
-                      "name": "workflow_run.event"
-                    }
-                  }
-                },
-                {
-                  "match": {
-                    "type": "value",
                     "value": "main",
                     "parameter": {
                       "source": "payload",
@@ -549,6 +508,12 @@
             type = lib.types.port;
             default = 8081;
             description = "Local port for the services.webhook receiver.";
+          };
+
+          runtimeDirName = lib.mkOption {
+            type = lib.types.strMatching namePattern;
+            default = "catch";
+            description = "Name of the runtime directory under /run.";
           };
 
           webhookSecretFile = lib.mkOption {
@@ -603,31 +568,21 @@
 
           projects = lib.mkOption {
             type = lib.types.attrsOf (
-              lib.types.submodule (
-                { name, ... }:
-                {
-                  options = {
-                    enable = lib.mkOption {
-                      type = lib.types.bool;
-                      default = true;
-                      description = "Enable this project for automatic deployment.";
-                    };
-
-                    repository = lib.mkOption {
-                      type = lib.types.str;
-                      example = "mnmun/link";
-                      description = "GitHub repository: owner/repo.";
-                    };
-
-                    flakeInput = lib.mkOption {
-                      type = lib.types.str;
-                      default = name;
-                      example = "link";
-                      description = "Name of the input in the flake.nix.";
-                    };
+              lib.types.submodule {
+                options = {
+                  enable = lib.mkOption {
+                    type = lib.types.bool;
+                    default = true;
+                    description = "Enable this project for automatic updates.";
                   };
-                }
-              )
+
+                  repository = lib.mkOption {
+                    type = lib.types.strMatching repoPattern;
+                    example = "mnmun/link";
+                    description = "GitHub repository: owner/repo.";
+                  };
+                };
+              }
             );
             default = { };
             description = "Projects handled by catch.";
@@ -635,6 +590,15 @@
         };
 
         config = lib.mkIf cfg.enable {
+          assertions = [
+            {
+              assertion = builtins.all (name: builtins.match namePattern name != null) (
+                builtins.attrNames cfg.projects
+              );
+              message = "services.catch.projects: project names must start with a letter, digit, '_' or '-' and contain only [A-Za-z0-9._-].";
+            }
+          ];
+
           users.users.catch = {
             isSystemUser = true;
             group = "catch";
@@ -645,9 +609,9 @@
           users.groups.catch = { };
 
           systemd.tmpfiles.rules = [
-            "d /run/catch 0750 catch catch -"
-            "d /run/catch/pending 0750 catch catch -"
-            "d /run/catch/processing 0750 root root -"
+            "d ${runtimeDir} 0750 root catch -"
+            "d ${pendingDir} 0750 catch catch -"
+            "d ${processingDir} 0750 root root -"
           ];
 
           services.webhook = {
@@ -670,7 +634,7 @@
               PrivateTmp = true;
               ProtectSystem = "strict";
               ProtectHome = true;
-              ReadWritePaths = [ "/run/catch/pending" ];
+              ReadWritePaths = [ pendingDir ];
               RestrictAddressFamilies = [
                 "AF_INET"
                 "AF_INET6"
@@ -693,9 +657,10 @@
 
           systemd.paths.catch-deploy = {
             description = "Watch catch pending deploy queue";
+            after = [ "systemd-tmpfiles-setup.service" ];
             wantedBy = [ "multi-user.target" ];
             pathConfig = {
-              DirectoryNotEmpty = "/run/catch/pending";
+              DirectoryNotEmpty = pendingDir;
               Unit = "catch-deploy.service";
             };
           };

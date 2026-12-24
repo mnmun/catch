@@ -2,11 +2,18 @@
 
 ![](https://github.com/mnmun/images/blob/main/handle_with_care.png?raw=true)
 
-A NixOS module that makes continuous delivery from GitHub and deployment simple:
+A [NixOS](https://nixos.org/) module that makes continuous delivery from GitHub and deployment simple:
 
-1. Receives a webhook from the GitHub repository;
-2. Requests the GitHub API for the latest commit that passed testing in the workflow;
-3. Updates the `flake.lock` input to this commit and rebuilds the configuration.
+1. Receives a signed webhook from GitHub after a successful `workflow` run on the `main` branch;
+2. Puts the corresponding `flake.nix` input into the pending update queue;
+3. Takes the input from the update queue, updates it to the latest successful commit and runs `nixos-rebuild switch`;
+4. Commits `flake.lock` on success, or restores it from `HEAD` on an update failure.
+
+Current limitations:
+
+- GitHub only: webhook rules and commit resolution depend on GitHub's webhook payload format and REST API;
+- No workflow-name filtering: every successful `workflow` run on the `main` branch queues a `flake.lock` update;
+- Clean `flake.lock` required: a dirty `flake.lock` (staged or unstaged) in `nixosRepo` directory aborts the update and clears the pending queue.
 
 Used to deploy [link](https://github.com/mnmun/link).
 
@@ -28,16 +35,17 @@ WEBHOOK_SECRET=...
 
 Generate `WEBHOOK_SECRET` with `openssl rand -hex 32`. This key will later need to be specified in GitHub when setting up a webhook.
 
-2. Add `catch` to your `flake.nix` `inputs`:
+If the default file path `/etc/catch/secret` is already in use, you can reassign it using the `services.catch.webhookSecretFile` option.
 
+2. Add `catch` to your `flake.nix` `inputs`:
 
 ```nix
 inputs = {
   catch.url = "github:mnmun/catch/main";
-}
+};
 ```
 
-3. Import the NixOS module:
+3. Import the [NixOS](https://nixos.org/) module:
 
 ```nix
 nixosConfigurations = {
@@ -56,14 +64,11 @@ services = {
   catch = {
     enable = true;
 
-    # Path to configuration local git repo
+    # Path to the local git repo containing flake.nix and flake.lock
     nixosRepo = "/home/user/NixOS";
 
     # Flake host to rebuild
     flakeHost = "host";
-
-    # Common secret with the GitHub webhook
-    webhookSecretFile = "/etc/catch/secret";
 
     caddy = {
       enable = true;
@@ -74,21 +79,21 @@ services = {
 
     # Projects that can be updated using the service
     projects = {
+      # Name in flake.nix inputs
       link = {
+        # GitHub repository
         repository = "mnmun/link";
-        flakeInput = "link";
       };
 
       catch = {
         repository = "mnmun/catch";
-        flakeInput = "catch";
       };
     };
   };
 };
 ```
 
-5. Set up webhook in your repository settings:
+5. Set up a webhook in your repository settings:
 
 | Setting          | Value                            |
 |------------------|----------------------------------|
@@ -98,6 +103,16 @@ services = {
 | SSL verification | Enable SSL verification          |
 | Trigger events   | Workflow runs                    |
 | Active           | true                             |
+
+## Manual rebuilds
+
+The module also installs `catch-rebuild` into `environment.systemPackages` for manual system rebuilds.
+
+```bash
+catch-rebuild                 # rebuild current configuration without updating flake.lock
+catch-rebuild nixpkgs catch   # update selected root flake.nix inputs, then rebuild
+catch-rebuild --help          # show usage
+```
 
 ## License
 
