@@ -103,6 +103,9 @@
               lib.escapeShellArg (if cfg.githubTokenFile == null then "" else cfg.githubTokenFile)
             }
 
+            RETRY_ATTEMPTS=${toString cfg.retryAttempts}
+            RETRY_DELAY=${toString cfg.retryDelaySeconds}
+
             if [[ -z "''${GITHUB_TOKEN:-}" && -n "$GITHUB_TOKEN_FILE" && -r "$GITHUB_TOKEN_FILE" ]]; then
               # shellcheck disable=SC1090
               source "$GITHUB_TOKEN_FILE"
@@ -209,16 +212,16 @@
 
               repo="$(project_repo "$project")"
 
-              for attempt in 1 2 3; do
-                echo "catch: resolving latest successful CI commit for $project ($repo) (attempt $attempt/3)"
+              for ((attempt = 1; attempt <= RETRY_ATTEMPTS; attempt++)); do
+                echo "catch: resolving latest successful CI commit for $project ($repo) (attempt $attempt/$RETRY_ATTEMPTS)"
                 sha="$(resolve_sha "$repo" || true)"
 
                 if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
                   echo "catch: failed to resolve a successful CI commit for '$project' ($repo): $sha" >&2
 
-                  if [[ "$attempt" -lt 3 ]]; then
-                    echo "catch: retrying in 60s..."
-                    sleep 60
+                  if [[ "$attempt" -lt "$RETRY_ATTEMPTS" ]]; then
+                    echo "catch: retrying in $RETRY_DELAY s..."
+                    sleep "$RETRY_DELAY"
                     continue
                   fi
 
@@ -242,9 +245,9 @@
                 fi
 
                 echo "catch: flake.lock unchanged for $project@$sha"
-                if [[ "$attempt" -lt 3 ]]; then
-                  echo "catch: possible GitHub API consistency delay; retrying in 60s..."
-                  sleep 60
+                if [[ "$attempt" -lt "$RETRY_ATTEMPTS" ]]; then
+                  echo "catch: possible GitHub API consistency delay; retrying in $RETRY_DELAY s..."
+                  sleep "$RETRY_DELAY"
                   continue
                 fi
 
@@ -503,6 +506,18 @@
       {
         options.services.catch = {
           enable = lib.mkEnableOption "deployment management";
+
+          retryAttempts = lib.mkOption {
+            type = lib.types.ints.positive;
+            default = 10;
+            description = "Maximum number of attempts to resolve the latest successful CI commit.";
+          };
+
+          retryDelaySeconds = lib.mkOption {
+            type = lib.types.ints.unsigned;
+            default = 60;
+            description = "Delay in seconds between commit resolution attempts.";
+          };
 
           port = lib.mkOption {
             type = lib.types.port;

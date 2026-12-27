@@ -15,7 +15,7 @@ Current limitations:
 - No workflow-name filtering: every successful `workflow` run on the `main` branch queues a `flake.lock` update;
 - Clean `flake.lock` required: a dirty `flake.lock` (staged or unstaged) in `nixosRepo` directory aborts the update and clears the pending queue.
 
-Used to deploy [link](https://github.com/mnmun/link).
+Used to deploy [`link`](https://github.com/mnmun/link).
 
 For more information about the module structure and design decisions, see [here](https://www.link.mnmun.space/qQKh5Hh).
 
@@ -66,15 +66,40 @@ services = {
   catch = {
     enable = true;
 
-    # Path to the local git repo containing flake.nix and flake.lock
+    # Absolute path to the local git repo containing flake.nix and flake.lock
     nixosRepo = "/home/user/NixOS";
 
-    # Flake host to rebuild
+    # nixosConfigurations host to rebuild
     flakeHost = "host";
 
+    # Maximum number of attempts to resolve the latest successful CI commit (default: 10)
+    # retryAttempts = 10;
+
+    # Delay in seconds between commit resolution attempts (default: 60)
+    # retryDelaySeconds = 60;
+
+    # Local port for the services.webhook receiver (default: 8081)
+    # port = 8081;
+
+    # Name of the runtime directory under /run (default: "catch")
+    # runtimeDirName = "catch";
+
+    # Env-file with WEBHOOK_SECRET (default: "/etc/catch/secret")
+    # webhookSecretFile = "/etc/catch/secret";
+
+    # Optional env-file with GITHUB_TOKEN (default: null)
+    # githubTokenFile = "/etc/catch/github-token";
+
+    # Git user.name for local flake.lock commits (default: "catch")
+    # gitUserName = "catch";
+
+    # Git user.email for local flake.lock commits (default: "@service")
+    # gitUserEmail = "@service";
+
     caddy = {
-      enable = true;
-      
+      # Use Caddy to reverse proxy services.webhook (default: true)
+      # enable = true;
+
       # Domain that receives webhooks
       domain = "www.example.com";
     };
@@ -83,16 +108,25 @@ services = {
     projects = {
       # Name in flake.nix inputs
       link = {
-        # GitHub repository
+        # GitHub repository: owner/repo
         repository = "mnmun/link";
+
+        # Enable this project for automatic updates (default: true)
+        # enable = true;
       };
 
+      # Name in flake.nix inputs
       catch = {
+        # GitHub repository: owner/repo
         repository = "mnmun/catch";
+
+        # Enable this project for automatic updates (default: true)
+        # enable = true;
       };
     };
   };
 };
+
 ```
 
 5. Set up a webhook in your repository settings:
