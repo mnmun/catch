@@ -4,10 +4,12 @@
 
 A [NixOS](https://nixos.org/) module that makes continuous delivery from GitHub and deployment simple:
 
-1. Receives a signed webhook from GitHub after a successful `workflow` run on the `main` branch;
+1. Receives a signed webhook from GitHub after a successful workflow run on the `main` branch;
 2. Puts the corresponding `flake.nix` input into the pending update queue;
 3. Takes the input from the update queue, updates it to the latest successful commit and runs `nixos-rebuild switch`;
 4. Commits `flake.lock` on success, or restores it from `HEAD` on an update failure.
+
+The `catch` relies on **systemd** for process supervision, path-triggered queue activation, and runtime directory setup. It **will not work** on non-systemd systems or standalone [Nix](https://nix.dev/) installations outside [NixOS](https://nixos.org/).
 
 Current limitations:
 
@@ -101,17 +103,17 @@ services = {
       # enable = true;
 
       # Domain that receives webhooks
-      domain = "www.example.com";
+      domain = "https://www.example.com/";
     };
 
-    # Projects that can be updated using the service
-    projects = {
+    # flake.nix inputs that can be updated using the service
+    inputs = {
       # Name in flake.nix inputs
       link = {
         # GitHub repository: owner/repo
         repository = "mnmun/link";
 
-        # Enable this project for automatic updates (default: true)
+        # Enable this flake.nix input for automatic updates (default: true)
         # enable = true;
       };
 
@@ -120,13 +122,12 @@ services = {
         # GitHub repository: owner/repo
         repository = "mnmun/catch";
 
-        # Enable this project for automatic updates (default: true)
+        # Enable this flake.nix input for automatic updates (default: true)
         # enable = true;
       };
     };
   };
 };
-
 ```
 
 5. Set up a webhook in your repository settings:
