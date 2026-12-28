@@ -22,8 +22,8 @@
         namePattern = "^[A-Za-z0-9_-][A-Za-z0-9._-]*$";
         repoPattern = "^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$";
 
-        projectsFile = pkgs.writeText "projects.json" (
-          builtins.toJSON (lib.mapAttrs (_: p: p.repository) (lib.filterAttrs (_: p: p.enable) cfg.projects))
+        inputsFile = pkgs.writeText "inputs.json" (
+          builtins.toJSON (lib.mapAttrs (_: p: p.repository) (lib.filterAttrs (_: p: p.enable) cfg.inputs))
         );
 
         triggerScript = pkgs.writeShellApplication {
@@ -36,7 +36,7 @@
             set -euo pipefail
 
             pending_dir=${lib.escapeShellArg pendingDir}
-            projects_file=${lib.escapeShellArg "${projectsFile}"}
+            inputs_file=${lib.escapeShellArg "${inputsFile}"}
 
             repo="''${1:?repository.full_name required}"
 
@@ -45,29 +45,29 @@
               exit 1
             fi
 
-            project="$(jq -r --arg repo "$repo" '
+            input="$(jq -r --arg repo "$repo" '
               to_entries[]
               | select(.value == $repo)
               | .key
-            ' "$projects_file" | head -n 1)"
+            ' "$inputs_file" | head -n 1)"
 
-            if [[ -z "$project" ]]; then
-              echo "catch-trigger: no project configured for repository '$repo'" >&2
+            if [[ -z "$input" ]]; then
+              echo "catch-trigger: no flake.nix input configured for repository '$repo'" >&2
               exit 1
             fi
 
-            if [[ ! "$project" =~ ${namePattern} ]]; then
-              echo "catch-trigger: invalid project name in config: $project" >&2
+            if [[ ! "$input" =~ ${namePattern} ]]; then
+              echo "catch-trigger: invalid flake.nix input name in config: $input" >&2
               exit 1
             fi
 
             mkdir -p "$pending_dir"
 
-            tmp="$pending_dir/.''${project}.tmp.$$"
+            tmp="$pending_dir/.''${input}.tmp.$$"
             : > "$tmp"
-            mv -f "$tmp" "$pending_dir/$project"
+            mv -f "$tmp" "$pending_dir/$input"
 
-            echo "catch: queued $project (repo: $repo)"
+            echo "catch: queued $input (repo: $repo)"
           '';
         };
 
@@ -91,7 +91,7 @@
             PENDING_DIR=${lib.escapeShellArg pendingDir}
             PROCESSING_DIR=${lib.escapeShellArg processingDir}
 
-            PROJECTS_FILE=${lib.escapeShellArg "${projectsFile}"}
+            INPUTS_FILE=${lib.escapeShellArg "${inputsFile}"}
 
             NIXOS_REPO=${lib.escapeShellArg cfg.nixosRepo}
             FLAKE_HOST=${lib.escapeShellArg cfg.flakeHost}
@@ -133,14 +133,14 @@
                 '
             }
 
-            is_known_project() {
-              local project="$1"
-              jq -e --arg p "$project" '.[$p]' "$PROJECTS_FILE" >/dev/null 2>&1
+            is_known_input() {
+              local input="$1"
+              jq -e --arg p "$input" '.[$p]' "$INPUTS_FILE" >/dev/null 2>&1
             }
 
-            project_repo() {
-              local project="$1"
-              jq -r --arg p "$project" '.[$p]' "$PROJECTS_FILE"
+            input_repo() {
+              local input="$1"
+              jq -r --arg p "$input" '.[$p]' "$INPUTS_FILE"
             }
 
             recover_processing() {
@@ -194,30 +194,30 @@
 
             recover_processing
 
-            while project="$(take_pending)"; do
-              echo "catch: processing $project"
+            while input="$(take_pending)"; do
+              echo "catch: processing $input"
 
-              if ! is_known_project "$project"; then
-                echo "catch: unknown project '$project', dropping marker" >&2
-                rm -f -- "$PROCESSING_DIR/$project"
+              if ! is_known_input "$input"; then
+                echo "catch: unknown flake.nix input '$input', dropping marker" >&2
+                rm -f -- "$PROCESSING_DIR/$input"
                 continue
               fi
 
               if ! git -c safe.directory="$NIXOS_REPO" diff --quiet -- flake.lock \
                 || ! git -c safe.directory="$NIXOS_REPO" diff --cached --quiet -- flake.lock; then
-                echo "catch: flake.lock is dirty; refusing to deploy, clearing queue. current: $project" >&2
+                echo "catch: flake.lock is dirty; refusing to deploy, clearing queue. current: $input" >&2
                 clear_queue
                 exit 1
               fi
 
-              repo="$(project_repo "$project")"
+              repo="$(input_repo "$input")"
 
               for ((attempt = 1; attempt <= RETRY_ATTEMPTS; attempt++)); do
-                echo "catch: resolving latest successful CI commit for $project ($repo) (attempt $attempt/$RETRY_ATTEMPTS)"
+                echo "catch: resolving latest successful CI commit for $input ($repo) (attempt $attempt/$RETRY_ATTEMPTS)"
                 sha="$(resolve_sha "$repo" || true)"
 
                 if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
-                  echo "catch: failed to resolve a successful CI commit for '$project' ($repo): $sha" >&2
+                  echo "catch: failed to resolve a successful CI commit for '$input' ($repo): $sha" >&2
 
                   if [[ "$attempt" -lt "$RETRY_ATTEMPTS" ]]; then
                     echo "catch: retrying in $RETRY_DELAY s..."
@@ -225,18 +225,18 @@
                     continue
                   fi
 
-                  echo "catch: giving up on '$project'; dropping marker" >&2
-                  rm -f -- "$PROCESSING_DIR/$project"
+                  echo "catch: giving up on '$input'; dropping marker" >&2
+                  rm -f -- "$PROCESSING_DIR/$input"
                   continue 2
                 fi
 
-                echo "catch: $project target commit $sha"
-                echo "catch: updating flake.lock for $project@$sha"
+                echo "catch: $input target commit $sha"
+                echo "catch: updating flake.lock for $input@$sha"
 
-                if ! nix flake lock --override-input "$project" "github:$repo/$sha"; then
-                  echo "catch: nix flake lock failed for $project@$sha; dropping marker" >&2
+                if ! nix flake lock --override-input "$input" "github:$repo/$sha"; then
+                  echo "catch: nix flake lock failed for $input@$sha; dropping marker" >&2
                   restore_flake_lock
-                  rm -f -- "$PROCESSING_DIR/$project"
+                  rm -f -- "$PROCESSING_DIR/$input"
                   continue 2
                 fi
 
@@ -244,19 +244,19 @@
                   break
                 fi
 
-                echo "catch: flake.lock unchanged for $project@$sha"
+                echo "catch: flake.lock unchanged for $input@$sha"
                 if [[ "$attempt" -lt "$RETRY_ATTEMPTS" ]]; then
                   echo "catch: possible GitHub API consistency delay; retrying in $RETRY_DELAY s..."
                   sleep "$RETRY_DELAY"
                   continue
                 fi
 
-                echo "catch: nothing to rebuild for $project; dropping marker"
-                rm -f -- "$PROCESSING_DIR/$project"
+                echo "catch: nothing to rebuild for $input; dropping marker"
+                rm -f -- "$PROCESSING_DIR/$input"
                 continue 2
               done
 
-              echo "catch: rebuilding system for $project@$sha..."
+              echo "catch: rebuilding system for $input@$sha..."
               if nixos-rebuild switch --flake "$NIXOS_REPO#$FLAKE_HOST"; then
                 git -c safe.directory="$NIXOS_REPO" \
                     -c user.name="$GIT_USER_NAME" \
@@ -267,15 +267,15 @@
                   git -c safe.directory="$NIXOS_REPO" \
                       -c user.name="$GIT_USER_NAME" \
                       -c user.email="$GIT_USER_EMAIL" \
-                      commit -m "catch: deploy $project@$sha"
+                      commit -m "catch: deploy $input@$sha"
                 fi
 
-                echo "catch: deploy complete $project@$sha; dropping marker"
-                rm -f -- "$PROCESSING_DIR/$project"
+                echo "catch: deploy complete $input@$sha; dropping marker"
+                rm -f -- "$PROCESSING_DIR/$input"
               else
-                echo "catch: rebuild failed for $project@$sha; dropping marker" >&2
+                echo "catch: rebuild failed for $input@$sha; dropping marker" >&2
                 restore_flake_lock
-                rm -f -- "$PROCESSING_DIR/$project"
+                rm -f -- "$PROCESSING_DIR/$input"
                 continue
               fi
             done
@@ -505,7 +505,7 @@
       in
       {
         options.services.catch = {
-          enable = lib.mkEnableOption "deployment management";
+          enable = lib.mkEnableOption "Continuous delivery and deployment management";
 
           retryAttempts = lib.mkOption {
             type = lib.types.ints.positive;
@@ -581,14 +581,14 @@
             };
           };
 
-          projects = lib.mkOption {
+          inputs = lib.mkOption {
             type = lib.types.attrsOf (
               lib.types.submodule {
                 options = {
                   enable = lib.mkOption {
                     type = lib.types.bool;
                     default = true;
-                    description = "Enable this project for automatic updates.";
+                    description = "Enable this flake.nix input for automatic updates.";
                   };
 
                   repository = lib.mkOption {
@@ -600,7 +600,7 @@
               }
             );
             default = { };
-            description = "Projects handled by catch.";
+            description = "flake.nix inputs handled by catch.";
           };
         };
 
@@ -608,9 +608,9 @@
           assertions = [
             {
               assertion = builtins.all (name: builtins.match namePattern name != null) (
-                builtins.attrNames cfg.projects
+                builtins.attrNames cfg.inputs
               );
-              message = "services.catch.projects: project names must start with a letter, digit, '_' or '-' and contain only [A-Za-z0-9._-].";
+              message = "services.catch.inputs: input names must start with a letter, digit, '_' or '-' and contain only [A-Za-z0-9._-].";
             }
           ];
 
