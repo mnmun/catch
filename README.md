@@ -146,8 +146,8 @@ services = {
 The module also installs `catch-rebuild` into `environment.systemPackages` for manual system rebuilds.
 
 ```bash
-catch-rebuild                 # rebuild current configuration without updating flake.lock
-catch-rebuild nixpkgs catch   # update selected root flake.nix inputs, then rebuild
+catch-rebuild                 # select root flake.nix inputs via cli tool, then rebuild
+catch-rebuild nixpkgs catch   # update specified root flake.nix inputs, then rebuild
 catch-rebuild --help          # show usage
 ```
 
