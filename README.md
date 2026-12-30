@@ -2,14 +2,14 @@
 
 ![](https://github.com/mnmun/images/blob/main/handle_with_care.png?raw=true)
 
-A NixOS module that makes continuous delivery from GitHub and deployment simple:
+A [NixOS](https://nixos.org/) module that makes continuous delivery from GitHub and deployment on NixOS simple:
 
 1. Receives a signed webhook from GitHub after a successful workflow run on the `main` branch;
 2. Puts the corresponding `flake.nix` input into the pending update queue;
 3. Takes the input from the update queue, updates it to the latest successful commit and runs `nixos-rebuild switch`;
 4. Commits `flake.lock` on success, or restores it from `HEAD` on an update failure.
 
-The `catch` relies on **systemd** for process supervision, path-triggered queue activation, and runtime directory setup. It **will not work** on non-systemd systems or standalone [Nix](https://nix.dev/) installations outside [NixOS](https://nixos.org/).
+The `catch` relies on **systemd** for process supervision, path-triggered queue activation, and runtime directory setup. It **will not work** on non-systemd systems or standalone [Nix](https://nix.dev/) installations outside NixOS.
 
 Used to deploy [`link`](https://github.com/mnmun/link).
 
